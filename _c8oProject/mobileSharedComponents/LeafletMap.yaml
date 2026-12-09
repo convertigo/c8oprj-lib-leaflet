@@ -15,6 +15,10 @@ scriptContent:
         	public leafLayers: any = [];
         	public map: L.Map;
         	public searchControl: any = null;
+        	// the Leaflet layer of each entry of markers, by its index (MarkerClick, selectedMarker)
+        	public markerLayers: any[] = [];
+        	public resizeObserver: any = null;
+        	public resizeFrame: any = null;
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
@@ -28,16 +32,31 @@ scriptContent:
         		};
         		/*End_c8o_CompInitialization*/
         /*Begin_c8o_CompFinalization*/
+        		if (this.resizeObserver != null) {
+        			this.resizeObserver.disconnect();
+        			this.resizeObserver = null;
+        		}
+        		if (this.resizeFrame != null) {
+        			cancelAnimationFrame(this.resizeFrame);
+        			this.resizeFrame = null;
+        		}
         		/*End_c8o_CompFinalization*/
         /*Begin_c8o_CompChanges*/
+        		// selectedMarker alone changed: the marker shown as chosen changes, the layers (and an open popup) stay
+        		const onlySelection = Object.keys(changes).length > 0 && Object.keys(changes).every((key) => key == "selectedMarker");
+        		if (onlySelection) {
+        			this.applyMarkerClasses();
+        		}
+        		else {
         		var nextLayers = [];
+        		var nextMarkerLayers = [];
         		if(this.layers != null){
         			for (let layer of this.layers) {
         				nextLayers.push(L.tileLayer(layer.source, layer.options));
         			}
         		}
         		if(this.markers != null){
-        			for (let marker of this.markers) {
+        			this.markers.forEach((marker, index) => {
         				let m = L.marker(L.latLng(marker.lat, marker.lng), marker.options);
         				if (marker.tooltip) {
         					m.bindTooltip(marker.tooltip);
@@ -45,8 +64,17 @@ scriptContent:
         				if (marker.popup) {
         					m.bindPopup(marker.popup);
         				}
+        				// a tap on a marker: its index in markers, the marker given and where it is
+        				m.on("click", (event: any) => {
+        					this.MarkerClick.emit({ index: index, marker: marker, latlng: { lat: event.latlng.lat, lng: event.latlng.lng } });
+        				});
+        				// its element exists once the marker is on the map: className and the chosen marker are set then
+        				m.on("add", () => {
+        					this.applyMarkerClass(m, marker, index);
+        				});
+        				nextMarkerLayers.push(m);
         				nextLayers.push(m);
-        			}
+        			});
         		}
         		if(this.circles != null){
         			for (let circle of this.circles) {
@@ -75,6 +103,8 @@ scriptContent:
         			}
         		}
         		this.leafLayers = nextLayers;
+        		this.markerLayers = nextMarkerLayers;
+        		}
         		if (this.center && typeof this.center.lat !== "undefined" && typeof this.center.lng !== "undefined") {
         			this.options.center = L.latLng(this.center.lat, this.center.lng);
         		}
@@ -116,6 +146,25 @@ scriptContent:
         /*Begin_c8o_CompFunction*/
         	onMapReady(map: L.Map) {
         		this.map = map;
+        		// a tap on the map itself, not on a marker or a control: where it is
+        		map.on("click", (event: any) => {
+        			this.MapClick.emit({ lat: event.latlng.lat, lng: event.latlng.lng });
+        		});
+        		// the map follows the size of its element (a height set later, a rotation, a map in a tab or a modal that opens)
+        		if (typeof ResizeObserver != "undefined" && this.resizeObserver == null) {
+        			this.resizeObserver = new ResizeObserver(() => {
+        				if (this.resizeFrame != null) {
+        					return;
+        				}
+        				this.resizeFrame = requestAnimationFrame(() => {
+        					this.resizeFrame = null;
+        					if (this.map != null) {
+        						this.map.invalidateSize();
+        					}
+        				});
+        			});
+        			this.resizeObserver.observe(map.getContainer());
+        		}
         		setTimeout(() => {
         			if (this.autoCenter) {
         				this.centerOnCurrentPosition();
@@ -132,6 +181,28 @@ scriptContent:
         			this.enableInteractions();
         		}
         		
+        	}
+        	// className of a marker (classes of its icon) and the chosen marker (selectedMarker): class leaflet-marker-selected,
+        	// another color, above the other markers
+        	private applyMarkerClass(layer: any, marker: any, index: number): void {
+        		const element = layer && typeof layer.getElement == "function" ? layer.getElement() : null;
+        		if (element == null) {
+        			return;
+        		}
+        		if (marker && typeof marker.className == "string" && marker.className.trim() != "") {
+        			for (let name of marker.className.trim().split(/\s+/)) {
+        				element.classList.add(name);
+        			}
+        		}
+        		const selected = this.selectedMarker != null && +this.selectedMarker === index;
+        		element.classList.toggle("leaflet-marker-selected", selected);
+        		element.style.filter = selected ? "hue-rotate(150deg) saturate(1.6)" : "";
+        		layer.setZIndexOffset(selected ? 1000 : 0);
+        	}
+        	private applyMarkerClasses(): void {
+        		this.markerLayers.forEach((layer, index) => {
+        			this.applyMarkerClass(layer, Array.isArray(this.markers) ? this.markers[index] : null, index);
+        		});
         	}
         	private centerOnCurrentPosition(): void {
         		if (!this.map || !window.navigator || !window.navigator.geolocation) {
@@ -355,6 +426,7 @@ scriptContent:
         - com.twinsoft.convertigo.beans.common.FormatedContent: 
           →: |
             '	height: 100%;
+            	isolation: isolate;
             	input{
             		background-color: white !important;
             	}
@@ -402,6 +474,7 @@ scriptContent:
     'Marker overlays rendered on top of base layers.
     Example value:
     <code>[{ lat: 48.85837, lng: 2.294481, options: { title: ''Eiffel Tower'' }, tooltip: ''Eiffel Tower'', popup: ''Paris preset: Eiffel Tower'' }]</code>
+    className (optional): classes added to the icon of the marker.
     '
   value: '[{ lat: 46.879966, lng: -121.726909, options: {title: ''here''}, tooltip: ''I am Here'', popup: ''I am Here''}]'
 ↓circles [ngx.components.UICompVariable-1713375760411]: 
@@ -479,3 +552,34 @@ scriptContent:
     <code>'Search address'</code>
     
   value: '''Search'''
+↓selectedMarker [ngx.components.UICompVariable-1765300000001]: 
+  comment: |
+    'Index (in markers) of the marker shown as chosen, null for none: its icon gets the class leaflet-marker-selected, another color, and stands above the other markers. Changing it alone keeps the layers (an open popup stays).
+    Example value:
+    <code>0</code>
+    '
+  value: null
+↓MarkerClick [ngx.components.UICompEvent-1765300000002]: 
+  attrName: MarkerClick
+  comment: |
+    'This event will be emitted when a marker is tapped. The parent.out will hold
+    <code>
+    {
+    	index: n,		// index of the marker in markers
+    	marker: {...},	// the entry of markers
+    	latlng: { lat: nnn, lng: mmm }
+    }
+    </code>
+    A marker may carry data of its own (an id, a row): it is given back in marker.
+    '
+↓MapClick [ngx.components.UICompEvent-1765300000003]: 
+  attrName: MapClick
+  comment: |
+    'This event will be emitted when the map itself is tapped (not a marker nor a control), to pick a position. The parent.out will hold
+    <code>
+    {
+    	lat: nnn,
+    	lng: mmm
+    }
+    </code>
+    '

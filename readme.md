@@ -184,6 +184,18 @@ Example value:
 </td>
 </tr>
 <tr>
+<td>selectedMarker</td><td>Index (in markers) of the marker shown as chosen, null for none: its icon gets the class leaflet-marker-selected, another color, and stands above the other markers. Changing it alone keeps the layers (an open popup stays).
+Example value:
+
+
+```
+0
+```
+
+
+</td>
+</tr>
+<tr>
 <td>zoom</td><td>Initial zoom level.
 Example value:
 
@@ -222,7 +234,42 @@ Object holding the acquired GPS position.
 </td>
 </tr>
 <tr>
+<td>MapClick</td><td>This event will be emitted when the map itself is tapped (not a marker nor a control), to pick a position. The parent.out will hold
+
+
+```
+
+{
+	lat: nnn,
+	lng: mmm
+}
+
+```
+
+
+</td>
+</tr>
+<tr>
 <td>MapReady</td><td>This event will be emitted when the map is ready and displayed. The (map) will hold a reference to the underlying leaflet map object so you can use the leaflet Api to interact with it.
+
+</td>
+</tr>
+<tr>
+<td>MarkerClick</td><td>This event will be emitted when a marker is tapped. The parent.out will hold
+
+
+```
+
+{
+	index: n,		// index of the marker in markers
+	marker: {...},	// the entry of markers
+	latlng: { lat: nnn, lng: mmm }
+}
+
+```
+
+
+A marker may carry data of its own (an id, a row): it is given back in marker.
 
 </td>
 </tr>
