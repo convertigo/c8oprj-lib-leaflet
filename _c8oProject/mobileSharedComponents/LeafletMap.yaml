@@ -19,6 +19,9 @@ scriptContent:
         	public markerLayers: any[] = [];
         	public resizeObserver: any = null;
         	public resizeFrame: any = null;
+        	// the points fitBounds was last fitted to; the state of the GPS of autoCenter: off, pending, ok, failed
+        	public fittedKey: string = "";
+        	public gpsState: string = "off";
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
@@ -43,7 +46,8 @@ scriptContent:
         		/*End_c8o_CompFinalization*/
         /*Begin_c8o_CompChanges*/
         		// selectedMarker alone changed: the marker shown as chosen changes, the layers (and an open popup) stay
-        		const onlySelection = Object.keys(changes).length > 0 && Object.keys(changes).every((key) => key == "selectedMarker");
+        		// fitBounds alone changed: the view fits the points again, the layers stay
+        		const onlySelection = Object.keys(changes).length > 0 && Object.keys(changes).every((key) => key == "selectedMarker" || key == "fitBounds");
         		if (onlySelection) {
         			this.applyMarkerClasses();
         		}
@@ -57,7 +61,9 @@ scriptContent:
         		}
         		if(this.markers != null){
         			this.markers.forEach((marker, index) => {
-        				let m = L.marker(L.latLng(marker.lat, marker.lng), marker.options);
+        				// the icon of the marker (marker.icon), else the default pin
+        				let icon = this.markerIcon(marker.icon);
+        				let m = L.marker(L.latLng(marker.lat, marker.lng), icon != null ? { ...(marker.options || {}), icon: icon } : marker.options);
         				if (marker.tooltip) {
         					m.bindTooltip(marker.tooltip);
         				}
@@ -123,6 +129,18 @@ scriptContent:
         		if (changes.geoCodeSearchAddress || changes.searchLabel) {
         			this.applyGeoSearchControl();
         		}
+        		if (changes.fitBounds && this.map) {
+        			this.applyFitBounds(false);
+        		}
+        		// the GPS of autoCenter failed before the markers came (read later): the view fits them when they come
+        		if (changes.markers && this.map && this.gpsState == "failed" && this.boundsPoints(this.fitBounds).length == 0) {
+        			const points = this.boundsPoints(this.markers);
+        			const key = JSON.stringify(points);
+        			if (points.length > 0 && key != this.fittedKey) {
+        				this.fittedKey = key;
+        				this.fitTo(points);
+        			}
+        		}
         		if (changes.disabled && !changes.disabled.firstChange && this.map) {
         			if(this.disabled){
         				this.disableInteractions();
@@ -166,10 +184,11 @@ scriptContent:
         			this.resizeObserver.observe(map.getContainer());
         		}
         		setTimeout(() => {
+        			map.invalidateSize();
+        			this.applyFitBounds(true);
         			if (this.autoCenter) {
         				this.centerOnCurrentPosition();
         		    }
-        			map.invalidateSize();
         			this.MapReady.emit(map);
         		}, 200);
         		
@@ -196,25 +215,108 @@ scriptContent:
         		}
         		const selected = this.selectedMarker != null && +this.selectedMarker === index;
         		element.classList.toggle("leaflet-marker-selected", selected);
-        		element.style.filter = selected ? "hue-rotate(150deg) saturate(1.6)" : "";
+        		// the default pin turns red, an icon of its own gets a halo
+        		element.style.filter = !selected ? "" : marker && marker.icon != null ? "drop-shadow(0 0 1px #111) drop-shadow(0 0 4px #f59e0b) drop-shadow(0 0 4px #f59e0b)" : "hue-rotate(150deg) saturate(1.6)";
         		layer.setZIndexOffset(selected ? 1000 : 0);
+        	}
+        	/**
+        	 * The icon of a marker: { url, size, anchor } an image (L.icon), { html, className, size, anchor } an HTML icon (L.divIcon);
+        	 * size a number of pixels or [width, height] (32 by default), anchor [x, y] the point of the icon on the position (the
+        	 * middle of its bottom by default). null: the default pin.
+        	 */
+        	private markerIcon(spec: any): any {
+        		if (spec == null || typeof spec != "object" || (typeof spec.url != "string" && typeof spec.html != "string")) {
+        			return null;
+        		}
+        		const raw = Array.isArray(spec.size) ? spec.size : [spec.size, spec.size];
+        		const size = [+raw[0] > 0 ? +raw[0] : 32, +raw[1] > 0 ? +raw[1] : (+raw[0] > 0 ? +raw[0] : 32)];
+        		const anchor = Array.isArray(spec.anchor) && spec.anchor.length == 2 ? [+spec.anchor[0], +spec.anchor[1]] : [size[0] / 2, size[1]];
+        		const common: any = { iconSize: size, iconAnchor: anchor, popupAnchor: [size[0] / 2 - anchor[0], -anchor[1]], tooltipAnchor: [size[0] - anchor[0], size[1] / 2 - anchor[1]] };
+        		try {
+        			if (typeof spec.url == "string" && spec.url != "") {
+        				return L.icon({ iconUrl: spec.url, className: typeof spec.className == "string" ? spec.className : "", ...common });
+        			}
+        			return L.divIcon({ html: spec.html, className: typeof spec.className == "string" && spec.className != "" ? spec.className : "leaflet-html-icon", ...common });
+        		}
+        		catch (e) {
+        			return null;
+        		}
         	}
         	private applyMarkerClasses(): void {
         		this.markerLayers.forEach((layer, index) => {
         			this.applyMarkerClass(layer, Array.isArray(this.markers) ? this.markers[index] : null, index);
         		});
         	}
-        	private centerOnCurrentPosition(): void {
-        		if (!this.map || !window.navigator || !window.navigator.geolocation) {
+        	/**
+        	 * The view fits the points of fitBounds (a list of { lat, lng } or [lat, lng]) when they change, its zoom at most zoom; not
+        	 * while autoCenter follows the GPS (only when it failed). force: fitted again even with the same points (the map shown).
+        	 */
+        	private applyFitBounds(force: boolean): void {
+        		if (this.map == null || (this.autoCenter && this.gpsState != "failed")) {
         			return;
         		}
+        		const points = this.boundsPoints(this.fitBounds);
+        		const key = JSON.stringify(points);
+        		if (points.length == 0 || (!force && key == this.fittedKey)) {
+        			return;
+        		}
+        		this.fittedKey = key;
+        		this.fitTo(points);
+        	}
+        	private boundsPoints(list: any): any[] {
+        		const points = [];
+        		for (let point of Array.isArray(list) ? list : []) {
+        			const lat = Array.isArray(point) ? +point[0] : +(point?.lat ?? point?.latitude);
+        			const lng = Array.isArray(point) ? +point[1] : +(point?.lng ?? point?.longitude);
+        			if (isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+        				points.push([Math.round(lat * 1000000) / 1000000, Math.round(lng * 1000000) / 1000000]);
+        			}
+        		}
+        		return points;
+        	}
+        	private fitTo(points: any[]): void {
+        		try {
+        			// a margin around the points, more above them under the search bar of geoCodeSearchAddress
+        			this.map.fitBounds(L.latLngBounds(points), { paddingTopLeft: [32, this.geoCodeSearchAddress ? 72 : 32], paddingBottomRight: [32, 32], maxZoom: this.zoom != null ? +this.zoom : 18 });
+        		}
+        		catch (e) {
+        			this.c8o.log.warn("the view could not fit the points", e);
+        		}
+        	}
+        	/**
+        	 * The GPS of autoCenter refused, unavailable or too slow: GpsError tells it, and the view fits the points of fitBounds, else
+        	 * the markers, instead of staying on the default center.
+        	 */
+        	private gpsFailed(error: any): void {
+        		this.gpsState = "failed";
+        		this.c8o.log.warn("the current position is not available, the map shows its points: " + (error?.message ?? ""));
+        		this.GpsError.emit({ code: error?.code, message: error?.message });
+        		if (this.map == null) {
+        			return;
+        		}
+        		let points = this.boundsPoints(this.fitBounds);
+        		if (points.length == 0) {
+        			points = this.boundsPoints(this.markers);
+        		}
+        		if (points.length > 0) {
+        			this.fittedKey = JSON.stringify(this.boundsPoints(this.fitBounds));
+        			this.fitTo(points);
+        		}
+        	}
+        	private centerOnCurrentPosition(): void {
+        		if (!this.map || !window.navigator || !window.navigator.geolocation) {
+        			this.gpsFailed({ code: 2, message: "Geolocation is not available" });
+        			return;
+        		}
+        		this.gpsState = "pending";
         		window.navigator.geolocation.getCurrentPosition((position) => {
+        			this.gpsState = "ok";
         			this.options.center = L.latLng(position.coords.latitude, position.coords.longitude);
         			this.map.setView(this.options.center, this.zoom != null ? this.zoom : this.map.getZoom());
         			this.c8o.log.warn("centered on current position", this.options.center);
         			this.GpsCentered.emit(this.options.center);
         		}, (error) => {
-        			this.c8o.log.error(''Error getting location''+ error.message);
+        			this.gpsFailed(error);
         		}, {
         			enableHighAccuracy: true,
         			timeout: 5000,
@@ -475,6 +577,7 @@ scriptContent:
     Example value:
     <code>[{ lat: 48.85837, lng: 2.294481, options: { title: ''Eiffel Tower'' }, tooltip: ''Eiffel Tower'', popup: ''Paris preset: Eiffel Tower'' }]</code>
     className (optional): classes added to the icon of the marker.
+    icon (optional): the icon of the marker instead of the default pin, { url, size, anchor } an image or { html, className, size, anchor } an HTML icon; size in pixels or [width, height] (32 by default), anchor [x, y] the point of the icon on the position (the middle of its bottom by default).
     '
   value: '[{ lat: 46.879966, lng: -121.726909, options: {title: ''here''}, tooltip: ''I am Here'', popup: ''I am Here''}]'
 ↓circles [ngx.components.UICompVariable-1713375760411]: 
@@ -559,6 +662,25 @@ scriptContent:
     <code>0</code>
     '
   value: null
+↓fitBounds [ngx.components.UICompVariable-1765400000001]: 
+  comment: |
+    'The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed.
+    Example value:
+    <code>[{ lat: 48.8566, lng: 2.3522 }, { lat: 45.764, lng: 4.8357 }]</code>
+    '
+  value: null
+↓GpsError [ngx.components.UICompEvent-1765400000002]: 
+  attrName: GpsError
+  comment: |
+    'This event will be emitted when the GPS position of autoCenter is refused, unavailable or too slow. The parent.out will hold
+    <code>
+    {
+    	code: n,		// 1 refused, 2 unavailable, 3 timeout
+    	message: ''...''
+    }
+    </code>
+    The view then fits the points of fitBounds, else the markers.
+    '
 ↓MarkerClick [ngx.components.UICompEvent-1765300000002]: 
   attrName: MarkerClick
   comment: |

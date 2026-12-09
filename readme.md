@@ -106,6 +106,18 @@ false
 </td>
 </tr>
 <tr>
+<td>fitBounds</td><td>The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed.
+Example value:
+
+
+```
+[{ lat: 48.8566, lng: 2.3522 }, { lat: 45.764, lng: 4.8357 }]
+```
+
+
+</td>
+</tr>
+<tr>
 <td>geoCodeSearchAddress</td><td>Displays a geocoding search bar on top of the map when enabled.
 Example value:
 
@@ -137,6 +149,8 @@ Example value:
 ```
 [{ lat: 48.85837, lng: 2.294481, options: { title: 'Eiffel Tower' }, tooltip: 'Eiffel Tower', popup: 'Paris preset: Eiffel Tower' }]
 ```
+className (optional): classes added to the icon of the marker.
+icon (optional): the icon of the marker instead of the default pin, { url, size, anchor } an image or { html, className, size, anchor } an HTML icon; size in pixels or [width, height] (32 by default), anchor [x, y] the point of the icon on the position (the middle of its bottom by default).
 
 
 </td>
@@ -230,6 +244,24 @@ Example value:
 
 
 Object holding the acquired GPS position.
+
+</td>
+</tr>
+<tr>
+<td>GpsError</td><td>This event will be emitted when the GPS position of autoCenter is refused, unavailable or too slow. The parent.out will hold
+
+
+```
+
+{
+	code: n,		// 1 refused, 2 unavailable, 3 timeout
+	message: '...'
+}
+
+```
+
+
+The view then fits the points of fitBounds, else the markers.
 
 </td>
 </tr>
