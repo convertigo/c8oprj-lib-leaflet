@@ -58,7 +58,7 @@ The Leaflet Shared Component. Use this component to add OpenStreetMaps maps to y
 <th>name</th><th>comment</th>
 </tr>
 <tr>
-<td>autoCenter</td><td>Automatically centers map on current GPS position when enabled.
+<td>autoCenter</td><td>Automatically centers map on current GPS position when enabled. A position that comes late (a fix slower than 5 s, a permission granted after the map shows) centers it too, unless the user moved the view meanwhile.
 Example value:
 
 
@@ -204,6 +204,18 @@ Example value:
 
 ```
 0
+```
+
+
+</td>
+</tr>
+<tr>
+<td>viewKey</td><td>A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. Empty: the map opens on center and zoom each time.
+Example value:
+
+
+```
+'orders-map'
 ```
 
 

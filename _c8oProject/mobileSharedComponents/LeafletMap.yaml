@@ -22,6 +22,16 @@ scriptContent:
         	// the points fitBounds was last fitted to; the state of the GPS of autoCenter: off, pending, ok, failed
         	public fittedKey: string = "";
         	public gpsState: string = "off";
+        	// B1 (testeur): the watch of the GPS of autoCenter that waits for a late position (a fix slower than its timeout, a
+        	// permission granted after the map shows), the permission it listens to, what listens to the application shown again;
+        	// whether the respondent moved the view (a late position then leaves it)
+        	public gpsWatch: any = null;
+        	public gpsPermission: any = null;
+        	public gpsVisibility: any = null;
+        	public userMoved: boolean = false;
+        	// B2 (testeur): the last view of each map by its viewKey, while the application runs, and the one this map opened on
+        	public static keptViews: Map<string, any> = new Map();
+        	public viewKept: any = null;
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
@@ -33,6 +43,14 @@ scriptContent:
         					L.latLng(this.center.lat, this.center.lng) : 
         					{ lat: 46.879966, lng: -121.726909}
         		};
+        		// B2 (testeur): a map created again with the viewKey of a map shown before (its page shown again) opens on its last view
+        		this.viewKept = this.keptView();
+        		if (this.viewKept != null) {
+        			this.options = { zoom: this.viewKept.zoom, center: L.latLng(this.viewKept.lat, this.viewKept.lng) };
+        			this.fittedKey = this.viewKept.fittedKey;
+        			this.gpsState = this.viewKept.gpsState;
+        			this.userMoved = this.viewKept.userMoved;
+        		}
         		/*End_c8o_CompInitialization*/
         /*Begin_c8o_CompFinalization*/
         		if (this.resizeObserver != null) {
@@ -42,6 +60,15 @@ scriptContent:
         		if (this.resizeFrame != null) {
         			cancelAnimationFrame(this.resizeFrame);
         			this.resizeFrame = null;
+        		}
+        		this.stopGpsWatch();
+        		if (this.gpsPermission != null) {
+        			this.gpsPermission.onchange = null;
+        			this.gpsPermission = null;
+        		}
+        		if (this.gpsVisibility != null) {
+        			document.removeEventListener("visibilitychange", this.gpsVisibility);
+        			this.gpsVisibility = null;
         		}
         		/*End_c8o_CompFinalization*/
         /*Begin_c8o_CompChanges*/
@@ -117,7 +144,8 @@ scriptContent:
         		if (typeof this.zoom !== "undefined" && this.zoom !== null) {
         			this.options.zoom = this.zoom;
         		}
-        		if (changes.center && !changes.center.firstChange && this.map) {
+        		// a center given again at the same place (the same value read again) does not move the view
+        		if (changes.center && !changes.center.firstChange && this.map && this.center != null && !this.samePlace(changes.center.previousValue, this.center)) {
         			this.map.setView(this.center, this.zoom != null ? this.zoom : this.map.getZoom());
         		}
         		if (changes.zoom && !changes.zoom.firstChange && this.map && this.zoom != null) {
@@ -125,6 +153,9 @@ scriptContent:
         		}
         		if (changes.autoCenter && !changes.autoCenter.firstChange && this.map && this.autoCenter) {
         			this.centerOnCurrentPosition();
+        		}
+        		if (changes.autoCenter && !this.autoCenter) {
+        			this.stopGpsWatch();
         		}
         		if (changes.geoCodeSearchAddress || changes.searchLabel) {
         			this.applyGeoSearchControl();
@@ -168,6 +199,22 @@ scriptContent:
         		map.on("click", (event: any) => {
         			this.MapClick.emit({ lat: event.latlng.lat, lng: event.latlng.lng });
         		});
+        		// B1 (testeur): the respondent who moves the view (a drag, the wheel, a pinch, the zoom buttons) keeps it: a late
+        		// position does not move it
+        		const moved = () => {
+        			this.userMoved = true;
+        		};
+        		map.on("dragstart", moved);
+        		const container: any = map.getContainer();
+        		container.addEventListener("wheel", moved, { passive: true });
+        		container.addEventListener("touchstart", (event: any) => {
+        			if (event?.touches?.length > 1) {
+        				moved();
+        			}
+        		}, { passive: true });
+        		container.querySelector(".leaflet-control-zoom")?.addEventListener("click", moved);
+        		// B2 (testeur): the view of the map, kept for its viewKey
+        		map.on("moveend", () => this.rememberView());
         		// the map follows the size of its element (a height set later, a rotation, a map in a tab or a modal that opens)
         		if (typeof ResizeObserver != "undefined" && this.resizeObserver == null) {
         			this.resizeObserver = new ResizeObserver(() => {
@@ -185,10 +232,15 @@ scriptContent:
         		}
         		setTimeout(() => {
         			map.invalidateSize();
-        			this.applyFitBounds(true);
-        			if (this.autoCenter) {
-        				this.centerOnCurrentPosition();
+        			// B2 (testeur): a map shown again on its last view keeps it: its points are not fitted again; the GPS of autoCenter
+        			// centers it only when it had not yet (a position still to come) and the respondent had not moved it
+        			if (this.viewKept == null) {
+        				this.applyFitBounds(true);
+        			}
+        			if (this.autoCenter && (this.viewKept == null || (this.viewKept.gpsState != "ok" && !this.viewKept.userMoved))) {
+        				this.centerOnCurrentPosition(this.viewKept != null);
         		    }
+        			this.rememberView();
         			this.MapReady.emit(map);
         		}, 200);
         		
@@ -303,25 +355,141 @@ scriptContent:
         			this.fitTo(points);
         		}
         	}
-        	private centerOnCurrentPosition(): void {
+        	/**
+        	 * autoCenter: the view centered on the position of the device. B1 (testeur): a position that comes late centers it too (a
+        	 * fix slower than the timeout, a permission granted after the map shows, refused first then granted), unless the respondent
+        	 * moved the view meanwhile; refused, unavailable or too slow at first, GpsError tells it and the view fits the points while
+        	 * waiting. retry: a new attempt (a map shown again, a permission granted), that fits nothing when it fails.
+        	 */
+        	private centerOnCurrentPosition(retry: boolean = false): void {
         		if (!this.map || !window.navigator || !window.navigator.geolocation) {
-        			this.gpsFailed({ code: 2, message: "Geolocation is not available" });
+        			if (!retry) {
+        				this.gpsFailed({ code: 2, message: "Geolocation is not available" });
+        			}
         			return;
         		}
-        		this.gpsState = "pending";
-        		window.navigator.geolocation.getCurrentPosition((position) => {
-        			this.gpsState = "ok";
-        			this.options.center = L.latLng(position.coords.latitude, position.coords.longitude);
-        			this.map.setView(this.options.center, this.zoom != null ? this.zoom : this.map.getZoom());
-        			this.c8o.log.warn("centered on current position", this.options.center);
-        			this.GpsCentered.emit(this.options.center);
-        		}, (error) => {
-        			this.gpsFailed(error);
+        		if (this.gpsState != "failed") {
+        			this.gpsState = "pending";
+        		}
+        		this.stopGpsWatch();
+        		window.navigator.geolocation.getCurrentPosition((position) => this.gpsPosition(position), (error) => {
+        			if (this.map == null || !this.autoCenter || this.gpsState == "ok") {
+        				return;
+        			}
+        			if (!retry) {
+        				this.gpsFailed(error);
+        			}
+        			this.waitForPosition(error);
         		}, {
         			enableHighAccuracy: true,
         			timeout: 5000,
         			maximumAge: 300
         		});
+        	}
+        	/** A position of the device for autoCenter: the view is centered on it, unless the respondent moved it since the map shows. */
+        	private gpsPosition(position: any): void {
+        		this.stopGpsWatch();
+        		if (this.map == null || !this.autoCenter || this.gpsState == "ok") {
+        			return;
+        		}
+        		this.gpsState = "ok";
+        		if (this.userMoved) {
+        			this.c8o.log.info("the current position came, the view the user moved stays");
+        			this.rememberView();
+        			return;
+        		}
+        		this.options.center = L.latLng(position.coords.latitude, position.coords.longitude);
+        		this.map.setView(this.options.center, this.zoom != null ? this.zoom : this.map.getZoom());
+        		this.c8o.log.warn("centered on current position", this.options.center);
+        		this.GpsCentered.emit(this.options.center);
+        	}
+        	/**
+        	 * B1 (testeur): the position may still come after an error of autoCenter: a fix slower than the timeout is watched until its
+        	 * first position; a permission refused or not given yet is asked again once it is granted (its change, else the application
+        	 * shown again, as after a change in the settings of the device).
+        	 */
+        	private waitForPosition(error: any): void {
+        		if (error?.code == 1) {
+        			this.listenGpsPermission();
+        			return;
+        		}
+        		try {
+        			this.gpsWatch = window.navigator.geolocation.watchPosition((position) => this.gpsPosition(position), (watchError) => {
+        				if (watchError?.code == 1) {
+        					this.stopGpsWatch();
+        					this.listenGpsPermission();
+        				}
+        			}, { enableHighAccuracy: true, maximumAge: 60000 });
+        		}
+        		catch (e) {
+        			this.gpsWatch = null;
+        		}
+        	}
+        	private listenGpsPermission(): void {
+        		const ask = () => {
+        			if (this.map != null && this.autoCenter && this.gpsState != "ok" && this.gpsWatch == null) {
+        				this.centerOnCurrentPosition(true);
+        			}
+        		};
+        		const permissions: any = (window.navigator as any).permissions;
+        		if (this.gpsPermission == null && permissions != null && typeof permissions.query == "function") {
+        			this.gpsPermission = {};
+        			permissions.query({ name: "geolocation" }).then((status: any) => {
+        				if (this.map == null || this.gpsPermission == null) {
+        					return;
+        				}
+        				this.gpsPermission = status;
+        				status.onchange = () => {
+        					if (status.state == "granted") {
+        						ask();
+        					}
+        				};
+        			}).catch(() => {
+        			});
+        		}
+        		if (this.gpsVisibility == null) {
+        			this.gpsVisibility = () => {
+        				if (document.visibilityState == "visible") {
+        					ask();
+        				}
+        			};
+        			document.addEventListener("visibilitychange", this.gpsVisibility);
+        		}
+        	}
+        	private stopGpsWatch(): void {
+        		if (this.gpsWatch != null) {
+        			try {
+        				window.navigator.geolocation.clearWatch(this.gpsWatch);
+        			}
+        			catch (e) {
+        			}
+        			this.gpsWatch = null;
+        		}
+        	}
+        	/** Whether two centers are the same place ({ lat, lng } or [lat, lng]). */
+        	private samePlace(a: any, b: any): boolean {
+        		const points = this.boundsPoints([a, b]);
+        		return points.length == 2 && points[0][0] == points[1][0] && points[0][1] == points[1][1];
+        	}
+        	/** B2 (testeur): the view kept for viewKey (a map shown before with the same key), null when none. */
+        	private keptView(): any {
+        		const key = typeof this.viewKey == "string" ? this.viewKey.trim() : "";
+        		const views = (this.constructor as any).keptViews;
+        		return key != "" && views instanceof Map ? views.get(key) ?? null : null;
+        	}
+        	/** B2 (testeur): the view of the map kept for its viewKey: its center and zoom, its points fitted, its GPS, the respondent who moved it. */
+        	private rememberView(): void {
+        		const key = typeof this.viewKey == "string" ? this.viewKey.trim() : "";
+        		const views = (this.constructor as any).keptViews;
+        		if (key == "" || this.map == null || !(views instanceof Map)) {
+        			return;
+        		}
+        		try {
+        			const center = this.map.getCenter();
+        			views.set(key, { lat: center.lat, lng: center.lng, zoom: this.map.getZoom(), fittedKey: this.fittedKey, gpsState: this.gpsState, userMoved: this.userMoved });
+        		}
+        		catch (e) {
+        		}
         	}
         	private applyGeoSearchControl(): void {
         		if (!this.map) {
@@ -603,7 +771,7 @@ scriptContent:
   value: 12
 ↓autoCenter [ngx.components.UICompVariable-1713535572596]: 
   comment: |
-    Automatically centers map on current GPS position when enabled.
+    Automatically centers map on current GPS position when enabled. A position that comes late (a fix slower than 5 s, a permission granted after the map shows) centers it too, unless the user moved the view meanwhile.
     Example value:
     <code>true</code>
     
@@ -667,6 +835,13 @@ scriptContent:
     'The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed.
     Example value:
     <code>[{ lat: 48.8566, lng: 2.3522 }, { lat: 45.764, lng: 4.8357 }]</code>
+    '
+  value: null
+↓viewKey [ngx.components.UICompVariable-1765500000001]: 
+  comment: |
+    'A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. Empty: the map opens on center and zoom each time.
+    Example value:
+    <code>''orders-map''</code>
     '
   value: null
 ↓GpsError [ngx.components.UICompEvent-1765400000002]: 
