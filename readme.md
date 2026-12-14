@@ -70,7 +70,7 @@ true
 </td>
 </tr>
 <tr>
-<td>center</td><td>Map center coordinates used to initialize or recenter the map.
+<td>center</td><td>Map center coordinates used to initialize or recenter the map. With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it.
 Example value:
 
 

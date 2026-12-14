@@ -75,7 +75,7 @@ true
 <img src="https://github.com/convertigo/convertigo/blob/develop/engine/src/com/twinsoft/convertigo/beans/ngx/components/images/uicompvariable_16x16.png?raw=true "  alt="UICompVariable" >&nbsp;center
 </td>
 <td>
-Map center coordinates used to initialize or recenter the map.
+Map center coordinates used to initialize or recenter the map. With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it.
 Example value:
 
 
