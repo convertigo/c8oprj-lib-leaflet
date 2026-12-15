@@ -70,7 +70,7 @@ true
 </td>
 </tr>
 <tr>
-<td>center</td><td>Map center coordinates used to initialize or recenter the map. With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it.
+<td>center</td><td>Map center coordinates used to initialize or recenter the map: a center that changes moves the view, also on a map shown again (viewKey). With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it; with fitPointsFirst, only while there is no point to fit.
 Example value:
 
 
@@ -106,13 +106,26 @@ false
 </td>
 </tr>
 <tr>
-<td>fitBounds</td><td>The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed.
+<td>fitBounds</td><td>The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed, unless fitPointsFirst.
 Example value:
 
 
 ```
 [{ lat: 48.8566, lng: 2.3522 }, { lat: 45.764, lng: 4.8357 }]
 ```
+
+
+</td>
+</tr>
+<tr>
+<td>fitPointsFirst</td><td>true: the points of fitBounds come first. The view fits them whenever there are some, whatever autoCenter (the position of the GPS does not move it away from them) and center (a center that changes does not either). With no point to fit (none given, or a search that finds none), the view goes to the position of the GPS of autoCenter once it came, else to center, and follows center when it changes. false (default): as before, autoCenter first.
+Example value:
+
+
+```
+true
+```
+
 
 
 </td>

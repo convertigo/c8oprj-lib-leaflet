@@ -29,6 +29,10 @@ scriptContent:
         	public gpsPermission: any = null;
         	public gpsVisibility: any = null;
         	public userMoved: boolean = false;
+        	// the last position the GPS of autoCenter gave (fitPointsFirst: the view goes back to it when there is no point to fit)
+        	public gpsLatLng: any = null;
+        	// the place of the last center given (centerKey): a center given again at the same place does not move the view
+        	public lastCenterKey: string = "";
         	// B2 (testeur): the last view of each map by its viewKey, while the application runs, and the one this map opened on
         	public static keptViews: Map<string, any> = new Map();
         	public viewKept: any = null;
@@ -44,12 +48,17 @@ scriptContent:
         					{ lat: 46.879966, lng: -121.726909}
         		};
         		// B2 (testeur): a map created again with the viewKey of a map shown before (its page shown again) opens on its last view
+        		this.lastCenterKey = this.centerKey();
         		this.viewKept = this.keptView();
         		if (this.viewKept != null) {
+        			if (this.viewKept.centerKey != null && this.viewKept.centerKey != "") {
+        				this.lastCenterKey = this.viewKept.centerKey;
+        			}
         			this.options = { zoom: this.viewKept.zoom, center: L.latLng(this.viewKept.lat, this.viewKept.lng) };
         			this.fittedKey = this.viewKept.fittedKey;
         			this.gpsState = this.viewKept.gpsState;
         			this.userMoved = this.viewKept.userMoved;
+        			this.gpsLatLng = this.viewKept.gpsLatLng ?? null;
         		}
         		/*End_c8o_CompInitialization*/
         /*Begin_c8o_CompFinalization*/
@@ -144,12 +153,16 @@ scriptContent:
         		if (typeof this.zoom !== "undefined" && this.zoom !== null) {
         			this.options.zoom = this.zoom;
         		}
-        		// a center given again at the same place (the same value read again) does not move the view; nor does a center given
-        		// late (a source read after the map shows) once autoCenter gave the view: the position of the GPS, or the points fitted
-        		// when the GPS was refused, unavailable or too slow (it moved the view back to the center at its zoom)
-        		const viewOfGps = this.autoCenter && (this.gpsState == "ok" || (this.gpsState == "failed" && this.fittedKey != ""));
-        		if (changes.center && !changes.center.firstChange && this.map && this.center != null && !viewOfGps && !this.samePlace(changes.center.previousValue, this.center)) {
-        			this.map.setView(this.center, this.zoom != null ? this.zoom : this.map.getZoom());
+        		// a center given again at the same place (the same value read again, or the center of the view kept for viewKey) does
+        		// not move the view; another one does, as applyCenter says
+        		let centerMoved = false;
+        		if (changes.center && this.validCenter()) {
+        			const key = this.centerKey();
+        			centerMoved = !changes.center.firstChange && this.map != null && key != this.lastCenterKey;
+        			this.lastCenterKey = key;
+        		}
+        		if (centerMoved) {
+        			this.applyCenter();
         		}
         		if (changes.zoom && !changes.zoom.firstChange && this.map && this.zoom != null) {
         			this.map.setZoom(this.zoom);
@@ -164,7 +177,7 @@ scriptContent:
         			this.applyGeoSearchControl();
         		}
         		if (changes.fitBounds && this.map) {
-        			this.applyFitBounds(false);
+        			this.applyFitBounds(false, centerMoved);
         		}
         		// the GPS of autoCenter failed before the markers came (read later): the view fits them when they come
         		if (changes.markers && this.map && this.gpsState == "failed" && this.boundsPoints(this.fitBounds).length == 0) {
@@ -240,6 +253,12 @@ scriptContent:
         			if (this.viewKept == null) {
         				this.applyFitBounds(true);
         			}
+        			// B3 (testeur): a map shown again whose center changed meanwhile (a computed center that follows a position, a
+        			// search) goes to it, as a center that changes while it shows (applyCenter), instead of its last view
+        			else if (this.viewKept.centerKey && this.validCenter() && this.centerKey() != this.viewKept.centerKey) {
+        				this.lastCenterKey = this.centerKey();
+        				this.applyCenter();
+        			}
         			if (this.autoCenter && (this.viewKept == null || (this.viewKept.gpsState != "ok" && !this.viewKept.userMoved))) {
         				this.centerOnCurrentPosition(this.viewKept != null);
         		    }
@@ -306,17 +325,69 @@ scriptContent:
         	 * The view fits the points of fitBounds (a list of { lat, lng } or [lat, lng]) when they change, its zoom at most zoom; not
         	 * while autoCenter follows the GPS (only when it failed). force: fitted again even with the same points (the map shown).
         	 */
-        	private applyFitBounds(force: boolean): void {
-        		if (this.map == null || (this.autoCenter && this.gpsState != "failed")) {
+        	private applyFitBounds(force: boolean, centerMoved: boolean = false): void {
+        		if (this.map == null || (!this.fitPointsFirst && this.autoCenter && this.gpsState != "failed")) {
         			return;
         		}
         		const points = this.boundsPoints(this.fitBounds);
         		const key = JSON.stringify(points);
+        		// fitPointsFirst: the points fitted are gone (a search that finds none): the view goes to the position of the GPS of
+        		// autoCenter, else to center (a center that changed at the same time is already shown)
+        		if (points.length == 0 && this.fitPointsFirst && this.fittedKey != "" && this.fittedKey != "[]") {
+        			this.fittedKey = "";
+        			if (!centerMoved) {
+        				this.showWithoutPoints();
+        			}
+        			return;
+        		}
         		if (points.length == 0 || (!force && key == this.fittedKey)) {
         			return;
         		}
         		this.fittedKey = key;
         		this.fitTo(points);
+        	}
+        	/**
+        	 * A center that changes (center, a map shown again with another center) moves the view to it at zoom, except:
+        	 * - fitPointsFirst: while there are points to fit (fitBounds), the view stays on them;
+        	 * - otherwise, once autoCenter gave the view (the position of the GPS, or the points fitted when the GPS was refused,
+        	 *   unavailable or too slow): a center given late (a source read after the map shows) moved it away.
+        	 */
+        	private applyCenter(): void {
+        		if (this.map == null || !this.validCenter()) {
+        			return;
+        		}
+        		if (this.fitPointsFirst) {
+        			if (this.boundsPoints(this.fitBounds).length > 0) {
+        				return;
+        			}
+        			// the points to fit later (the same ones again included) are fitted from that center
+        			this.fittedKey = "";
+        		}
+        		else if (this.autoCenter && (this.gpsState == "ok" || (this.gpsState == "failed" && this.fittedKey != ""))) {
+        			return;
+        		}
+        		this.map.setView(L.latLng(+this.center.lat, +this.center.lng), this.zoom != null ? +this.zoom : this.map.getZoom());
+        	}
+        	/** fitPointsFirst without a point to fit: the position of the GPS of autoCenter when it gave one, else center. */
+        	private showWithoutPoints(): void {
+        		if (this.map == null) {
+        			return;
+        		}
+        		if (this.autoCenter && this.gpsLatLng != null) {
+        			this.map.setView(this.gpsLatLng, this.zoom != null ? +this.zoom : this.map.getZoom());
+        		}
+        		else if (this.validCenter()) {
+        			this.map.setView(L.latLng(+this.center.lat, +this.center.lng), this.zoom != null ? +this.zoom : this.map.getZoom());
+        		}
+        	}
+        	private validCenter(): boolean {
+        		const lat = +this.center?.lat;
+        		const lng = +this.center?.lng;
+        		return this.center != null && this.center.lat != null && this.center.lng != null && isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+        	}
+        	/** The place of center, rounded as the points are, "" when it is none (B3: kept with the view of viewKey). */
+        	private centerKey(): string {
+        		return this.validCenter() ? JSON.stringify(this.boundsPoints([this.center])[0]) : "";
         	}
         	private boundsPoints(list: any): any[] {
         		const points = [];
@@ -396,12 +467,19 @@ scriptContent:
         			return;
         		}
         		this.gpsState = "ok";
+        		this.gpsLatLng = L.latLng(position.coords.latitude, position.coords.longitude);
+        		// M5 (testeur): fitPointsFirst: the points to fit stay in view; the position is the view when there is none
+        		if (this.fitPointsFirst && this.boundsPoints(this.fitBounds).length > 0) {
+        			this.c8o.log.info("the current position came, the view stays on the points to fit");
+        			this.rememberView();
+        			return;
+        		}
         		if (this.userMoved) {
         			this.c8o.log.info("the current position came, the view the user moved stays");
         			this.rememberView();
         			return;
         		}
-        		this.options.center = L.latLng(position.coords.latitude, position.coords.longitude);
+        		this.options.center = this.gpsLatLng;
         		this.map.setView(this.options.center, this.zoom != null ? this.zoom : this.map.getZoom());
         		this.c8o.log.warn("centered on current position", this.options.center);
         		this.GpsCentered.emit(this.options.center);
@@ -469,11 +547,6 @@ scriptContent:
         			this.gpsWatch = null;
         		}
         	}
-        	/** Whether two centers are the same place ({ lat, lng } or [lat, lng]). */
-        	private samePlace(a: any, b: any): boolean {
-        		const points = this.boundsPoints([a, b]);
-        		return points.length == 2 && points[0][0] == points[1][0] && points[0][1] == points[1][1];
-        	}
         	/** B2 (testeur): the view kept for viewKey (a map shown before with the same key), null when none. */
         	private keptView(): any {
         		const key = typeof this.viewKey == "string" ? this.viewKey.trim() : "";
@@ -489,7 +562,8 @@ scriptContent:
         		}
         		try {
         			const center = this.map.getCenter();
-        			views.set(key, { lat: center.lat, lng: center.lng, zoom: this.map.getZoom(), fittedKey: this.fittedKey, gpsState: this.gpsState, userMoved: this.userMoved });
+        			views.set(key, { lat: center.lat, lng: center.lng, zoom: this.map.getZoom(), fittedKey: this.fittedKey, gpsState: this.gpsState, userMoved: this.userMoved,
+        				centerKey: this.centerKey(), gpsLatLng: this.gpsLatLng });
         		}
         		catch (e) {
         		}
@@ -730,7 +804,7 @@ scriptContent:
         - MobileSmartSourceType: source:{"filter":"Shared","project":"lib_Leaflet","input":"","model":{"data":[{"priority":1713370776918,"regular":true}],"path":"?.minHeight","prefix":"","suffix":"","custom":"","useCustom":false}}
 ↓center [ngx.components.UICompVariable-1713371397632]: 
   comment: |
-    'Map center coordinates used to initialize or recenter the map. With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it.
+    'Map center coordinates used to initialize or recenter the map: a center that changes moves the view, also on a map shown again (viewKey). With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it; with fitPointsFirst, only while there is no point to fit.
     Example value:
     <code>{ lat: 48.8566, lng: 2.3522 }</code>
     '
@@ -835,11 +909,18 @@ scriptContent:
   value: null
 ↓fitBounds [ngx.components.UICompVariable-1765400000001]: 
   comment: |
-    'The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed.
+    'The points the view fits (fitBounds, a margin around them, its zoom at most zoom): a list of { lat, lng } or [lat, lng], null for none. Fitted again when they change, not when the same points are given again; while autoCenter follows the GPS, only when the GPS failed, unless fitPointsFirst.
     Example value:
     <code>[{ lat: 48.8566, lng: 2.3522 }, { lat: 45.764, lng: 4.8357 }]</code>
     '
   value: null
+↓fitPointsFirst [ngx.components.UICompVariable-1765600000001]: 
+  comment: |
+    'true: the points of fitBounds come first. The view fits them whenever there are some, whatever autoCenter (the position of the GPS does not move it away from them) and center (a center that changes does not either). With no point to fit (none given, or a search that finds none), the view goes to the position of the GPS of autoCenter once it came, else to center, and follows center when it changes. false (default): as before, autoCenter first.
+    Example value:
+    <code>true</code>
+    '
+  value: false
 ↓viewKey [ngx.components.UICompVariable-1765500000001]: 
   comment: |
     'A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. Empty: the map opens on center and zoom each time.
