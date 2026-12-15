@@ -36,6 +36,16 @@ scriptContent:
         	// B2 (testeur): the last view of each map by its viewKey, while the application runs, and the one this map opened on
         	public static keptViews: Map<string, any> = new Map();
         	public viewKept: any = null;
+        	// B2 (2026-12-15-3): a map shown again goes to the center given at its opening (before it shows, or within openingUntil)
+        	// when it is not the center kept with its view, whatever autoCenter; a position of the GPS then leaves it there
+        	public openingUntil: number = 0;
+        	public movedSinceOpen: boolean = false;
+        	public openedOnCenter: boolean = false;
+        	// B4 (2026-12-15-3): waitForCenter: the map is created (its tiles read) on its first center, not on the example center
+        	// first; at most centerWaitDelay ms
+        	public shown: boolean = false;
+        	public centerWaitTimer: any = null;
+        	public static centerWaitDelay: number = 2000;
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
@@ -59,6 +69,14 @@ scriptContent:
         			this.gpsState = this.viewKept.gpsState;
         			this.userMoved = this.viewKept.userMoved;
         			this.gpsLatLng = this.viewKept.gpsLatLng ?? null;
+        			this.openedOnCenter = this.viewKept.openedOnCenter === true;
+        		}
+        		// B4 (2026-12-15-3): a map that waits for its center shows on it, else after centerWaitDelay
+        		if (!this.mapShown()) {
+        			this.centerWaitTimer = setTimeout(() => {
+        				this.centerWaitTimer = null;
+        				this.shown = true;
+        			}, +(this.constructor as any).centerWaitDelay || 2000);
         		}
         		/*End_c8o_CompInitialization*/
         /*Begin_c8o_CompFinalization*/
@@ -69,6 +87,10 @@ scriptContent:
         		if (this.resizeFrame != null) {
         			cancelAnimationFrame(this.resizeFrame);
         			this.resizeFrame = null;
+        		}
+        		if (this.centerWaitTimer != null) {
+        			clearTimeout(this.centerWaitTimer);
+        			this.centerWaitTimer = null;
         		}
         		this.stopGpsWatch();
         		if (this.gpsPermission != null) {
@@ -162,7 +184,7 @@ scriptContent:
         			this.lastCenterKey = key;
         		}
         		if (centerMoved) {
-        			this.applyCenter();
+        			this.applyCenter(this.atOpening());
         		}
         		if (changes.zoom && !changes.zoom.firstChange && this.map && this.zoom != null) {
         			this.map.setZoom(this.zoom);
@@ -219,6 +241,7 @@ scriptContent:
         		// position does not move it
         		const moved = () => {
         			this.userMoved = true;
+        			this.movedSinceOpen = true;
         		};
         		map.on("dragstart", moved);
         		const container: any = map.getContainer();
@@ -229,6 +252,8 @@ scriptContent:
         			}
         		}, { passive: true });
         		container.querySelector(".leaflet-control-zoom")?.addEventListener("click", moved);
+        		// B2 (2026-12-15-3): the center given within a second of the opening is the center of the opening
+        		this.openingUntil = Date.now() + 200 + 1000;
         		// B2 (testeur): the view of the map, kept for its viewKey
         		map.on("moveend", () => this.rememberView());
         		// the map follows the size of its element (a height set later, a rotation, a map in a tab or a modal that opens)
@@ -253,11 +278,12 @@ scriptContent:
         			if (this.viewKept == null) {
         				this.applyFitBounds(true);
         			}
-        			// B3 (testeur): a map shown again whose center changed meanwhile (a computed center that follows a position, a
-        			// search) goes to it, as a center that changes while it shows (applyCenter), instead of its last view
-        			else if (this.viewKept.centerKey && this.validCenter() && this.centerKey() != this.viewKept.centerKey) {
+        			// B3 (testeur), B2 (2026-12-15-3): a map shown again whose center is not the one kept with its view (a computed
+        			// center that follows a position, a place a flow chose before it opened the page, a center there was none of)
+        			// goes to it instead of its last view, also once autoCenter gave that view
+        			else if (this.validCenter() && this.centerKey() != (this.viewKept.centerKey ?? "")) {
         				this.lastCenterKey = this.centerKey();
-        				this.applyCenter();
+        				this.applyCenter(!this.movedSinceOpen);
         			}
         			if (this.autoCenter && (this.viewKept == null || (this.viewKept.gpsState != "ok" && !this.viewKept.userMoved))) {
         				this.centerOnCurrentPosition(this.viewKept != null);
@@ -350,9 +376,10 @@ scriptContent:
         	 * A center that changes (center, a map shown again with another center) moves the view to it at zoom, except:
         	 * - fitPointsFirst: while there are points to fit (fitBounds), the view stays on them;
         	 * - otherwise, once autoCenter gave the view (the position of the GPS, or the points fitted when the GPS was refused,
-        	 *   unavailable or too slow): a center given late (a source read after the map shows) moved it away.
+        	 *   unavailable or too slow): a center given late (a source read after the map shows) moved it away. opening (B2,
+        	 *   2026-12-15-3): the center of the opening of a map shown again moves it anyway, and the GPS leaves it there.
         	 */
-        	private applyCenter(): void {
+        	private applyCenter(opening: boolean = false): void {
         		if (this.map == null || !this.validCenter()) {
         			return;
         		}
@@ -363,10 +390,24 @@ scriptContent:
         			// the points to fit later (the same ones again included) are fitted from that center
         			this.fittedKey = "";
         		}
-        		else if (this.autoCenter && (this.gpsState == "ok" || (this.gpsState == "failed" && this.fittedKey != ""))) {
+        		else if (!opening && this.autoCenter && (this.gpsState == "ok" || (this.gpsState == "failed" && this.fittedKey != ""))) {
         			return;
         		}
+        		if (opening) {
+        			this.openedOnCenter = true;
+        		}
         		this.map.setView(L.latLng(+this.center.lat, +this.center.lng), this.zoom != null ? +this.zoom : this.map.getZoom());
+        	}
+        	/** B2 (2026-12-15-3): a map shown again still opening (within openingUntil), the respondent not having moved it. */
+        	private atOpening(): boolean {
+        		return this.viewKept != null && !this.movedSinceOpen && Date.now() < this.openingUntil;
+        	}
+        	/** B4 (2026-12-15-3): the map is created: at once, or with waitForCenter on its first center (or a view kept), else after centerWaitDelay. */
+        	public mapShown(): boolean {
+        		if (!this.shown && (this.waitForCenter !== true || this.validCenter() || this.viewKept != null)) {
+        			this.shown = true;
+        		}
+        		return this.shown;
         	}
         	/** fitPointsFirst without a point to fit: the position of the GPS of autoCenter when it gave one, else center. */
         	private showWithoutPoints(): void {
@@ -474,6 +515,11 @@ scriptContent:
         			this.rememberView();
         			return;
         		}
+        		if (this.openedOnCenter) {
+        			this.c8o.log.info("the current position came, the view stays on the center given at the opening");
+        			this.rememberView();
+        			return;
+        		}
         		if (this.userMoved) {
         			this.c8o.log.info("the current position came, the view the user moved stays");
         			this.rememberView();
@@ -563,7 +609,7 @@ scriptContent:
         		try {
         			const center = this.map.getCenter();
         			views.set(key, { lat: center.lat, lng: center.lng, zoom: this.map.getZoom(), fittedKey: this.fittedKey, gpsState: this.gpsState, userMoved: this.userMoved,
-        				centerKey: this.centerKey(), gpsLatLng: this.gpsLatLng });
+        				centerKey: this.centerKey(), gpsLatLng: this.gpsLatLng, openedOnCenter: this.openedOnCenter });
         		}
         		catch (e) {
         		}
@@ -760,6 +806,13 @@ scriptContent:
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
         - MobileSmartSourceType: plain:leaflet
+  ↓_mapShown_ [ngx.components.UIAttribute-1765700000002]: 
+    comment: 'B4 (2026-12-15-3): with waitForCenter, the map is created on its first center'
+    attrName: '*ngIf'
+    attrValue: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
+        - MobileSmartSourceType: plain:this.mapShown()
   ↓_leafletOptions_ [ngx.components.UIAttribute-1713371300601]: 
     attrName: '[leafletOptions]'
     attrValue: 
@@ -804,7 +857,7 @@ scriptContent:
         - MobileSmartSourceType: source:{"filter":"Shared","project":"lib_Leaflet","input":"","model":{"data":[{"priority":1713370776918,"regular":true}],"path":"?.minHeight","prefix":"","suffix":"","custom":"","useCustom":false}}
 ↓center [ngx.components.UICompVariable-1713371397632]: 
   comment: |
-    'Map center coordinates used to initialize or recenter the map: a center that changes moves the view, also on a map shown again (viewKey). With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it; with fitPointsFirst, only while there is no point to fit.
+    'Map center coordinates used to initialize or recenter the map: a center that changes moves the view, also on a map shown again (viewKey). With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it; with fitPointsFirst, only while there is no point to fit. A map shown again (viewKey) goes to a center given at its opening that is not the one kept with its view, whatever autoCenter.
     Example value:
     <code>{ lat: 48.8566, lng: 2.3522 }</code>
     '
@@ -923,11 +976,18 @@ scriptContent:
   value: false
 ↓viewKey [ngx.components.UICompVariable-1765500000001]: 
   comment: |
-    'A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. Empty: the map opens on center and zoom each time.
+    'A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. A map shown again whose center is not the one kept with its view (a center computed before it shows or within a second of its opening, a center where there was none) goes to it instead, also once autoCenter centered it, and a later position of the GPS leaves it there. Empty: the map opens on center and zoom each time.
     Example value:
     <code>''orders-map''</code>
     '
   value: null
+↓waitForCenter [ngx.components.UICompVariable-1765700000001]: 
+  comment: |
+    'true: the center is still to come (computed, read from a source): the map is created on it, instead of showing the example center first and moving to it then; at most 2 seconds, after which it is created without it. A map shown again on its last view (viewKey) does not wait. false (default): the map is created at once.
+    Example value:
+    <code>true</code>
+    '
+  value: false
 ↓GpsError [ngx.components.UICompEvent-1765400000002]: 
   attrName: GpsError
   comment: |

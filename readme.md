@@ -70,7 +70,7 @@ true
 </td>
 </tr>
 <tr>
-<td>center</td><td>Map center coordinates used to initialize or recenter the map: a center that changes moves the view, also on a map shown again (viewKey). With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it; with fitPointsFirst, only while there is no point to fit.
+<td>center</td><td>Map center coordinates used to initialize or recenter the map: a center that changes moves the view, also on a map shown again (viewKey). With autoCenter, a center given once the view follows the GPS position, or once the points were fitted because the GPS was refused, unavailable or too slow, does not move it; with fitPointsFirst, only while there is no point to fit. A map shown again (viewKey) goes to a center given at its opening that is not the one kept with its view, whatever autoCenter.
 Example value:
 
 
@@ -223,12 +223,24 @@ Example value:
 </td>
 </tr>
 <tr>
-<td>viewKey</td><td>A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. Empty: the map opens on center and zoom each time.
+<td>viewKey</td><td>A key of the map, kept while the application runs: a map created again with the key of a map shown before (its page shown again) opens on its last view (center and zoom), without fitting its points again nor following the GPS of autoCenter again once it was centered on it. A map shown again whose center is not the one kept with its view (a center computed before it shows or within a second of its opening, a center where there was none) goes to it instead, also once autoCenter centered it, and a later position of the GPS leaves it there. Empty: the map opens on center and zoom each time.
 Example value:
 
 
 ```
 'orders-map'
+```
+
+
+</td>
+</tr>
+<tr>
+<td>waitForCenter</td><td>true: the center is still to come (computed, read from a source): the map is created on it, instead of showing the example center first and moving to it then; at most 2 seconds, after which it is created without it. A map shown again on its last view (viewKey) does not wait. false (default): the map is created at once.
+Example value:
+
+
+```
+true
 ```
 
 
